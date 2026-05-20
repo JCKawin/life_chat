@@ -1,0 +1,15 @@
+[project]
+name = "life-chat"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ctk>=0.1",
+    "customtkinter>=5.2.2",
+    "langchain>=1.3.1",
+    "langchain-community>=0.4.1",
+    "langchain-core>=1.4.0",
+    "llama-cpp-python>=0.3.23",
+    "tk>=0.1.0",
+]
