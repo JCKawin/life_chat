@@ -1,15 +1,29 @@
 [project]
 name = "life-chat"
 version = "0.1.0"
-description = "Add your description here"
+description = "Automated RAG pipeline that imitates people from WhatsApp chats"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "ctk>=0.1",
     "customtkinter>=5.2.2",
-    "langchain>=1.3.1",
-    "langchain-community>=0.4.1",
-    "langchain-core>=1.4.0",
-    "llama-cpp-python>=0.3.23",
-    "tk>=0.1.0",
+    "openai>=1.60.0",
+    "python-dotenv>=1.0.1",
+    "rank-bm25>=0.2.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+life-chat = "life_chat.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
 ]
