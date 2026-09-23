@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import threading
-import traceback
 from datetime import datetime
 
 import customtkinter as ctk
 
+from life_chat.config import chat_model
 from life_chat.generate import MissingAPIKey
 from life_chat.ingest import IndexedChat
 from life_chat.parse import Message
@@ -162,10 +162,11 @@ class LifeChatApp(ctk.CTk):
         self._render_chat_list()
         you = engine.chats[0].you if engine.chats else "—"
         self.you_label.configure(text=f"You: {you}")
+        model = chat_model()
         if engine.chats:
-            self._select_chat(engine.chats[0].chat_id)
             n = sum(len(c.messages) for c in engine.chats)
-            self._set_busy(False, f"Ready · {len(engine.chats)} chats · {n} messages")
+            self._set_busy(False, f"Ready · {len(engine.chats)} chats · {n} messages · {model}")
+            self._select_chat(engine.chats[0].chat_id)
         else:
             self._set_busy(False, "Drop WhatsApp .zip or .txt exports into the chats folder, then Rebuild index.")
             self._notice("No chats found. Export a WhatsApp chat (without media is fine) into chats/.")
@@ -198,7 +199,7 @@ class LifeChatApp(ctk.CTk):
             self.chat_buttons[chat.chat_id] = btn
 
     def _select_chat(self, chat_id: str) -> None:
-        if not self.engine or self.busy:
+        if not self.engine:
             return
         chat = self.engine.chat(chat_id)
         self.current = chat
@@ -253,11 +254,9 @@ class LifeChatApp(ctk.CTk):
             replies = self.engine.reply(self.current.chat_id, self.persona_id, self.history[:-1], text)
             self.after(0, lambda: self._on_replies(replies))
         except MissingAPIKey as exc:
-            detail = f"{exc}\n{traceback.format_exc(limit=2)}"
-            self.after(0, lambda: self._on_reply_error(detail))
+            self.after(0, lambda: self._on_reply_error(str(exc)))
         except Exception as exc:
-            detail = f"{exc}\n{traceback.format_exc(limit=2)}"
-            self.after(0, lambda: self._on_reply_error(detail))
+            self.after(0, lambda: self._on_reply_error(str(exc)))
 
     def _on_replies(self, replies: list[tuple[str, str]]) -> None:
         if not replies:
@@ -266,12 +265,12 @@ class LifeChatApp(ctk.CTk):
             now = datetime.now().isoformat(timespec="minutes")
             self.history.append(Message(timestamp=now, sender=sender, text=body, kind="text"))
             self._bubble(sender, body, outgoing=False)
-        self._set_busy(False, "Ready")
+        self._set_busy(False, f"Ready · {chat_model()}")
         self.entry.focus()
 
     def _on_reply_error(self, message: str) -> None:
-        self._notice(message)
-        self._set_busy(False, "Error")
+        self._notice(message, error=True)
+        self._set_busy(False, "Error — see the red note above")
         self.entry.focus()
 
     def _bubble(self, sender: str, text: str, outgoing: bool) -> None:
@@ -299,16 +298,16 @@ class LifeChatApp(ctk.CTk):
         ).pack(fill="x", padx=12, pady=(4 if not outgoing else 10, 10))
         self._scroll_bottom()
 
-    def _notice(self, text: str) -> None:
+    def _notice(self, text: str, error: bool = False) -> None:
         row = ctk.CTkFrame(self.thread, fg_color="transparent")
         row.pack(fill="x", padx=24, pady=8)
         ctk.CTkLabel(
             row,
             text=text,
-            text_color=MUTED,
+            text_color=DANGER if error else MUTED,
             wraplength=640,
             justify="center",
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=13, weight="bold" if error else "normal"),
         ).pack()
         self._scroll_bottom()
 

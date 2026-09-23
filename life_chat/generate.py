@@ -6,55 +6,10 @@ from typing import Any
 
 from openai import OpenAI
 
-from life_chat.config import xai_api_key, xai_model
+from life_chat.config import api_base_url, api_key, chat_model, uses_openrouter
 from life_chat.ingest import IndexedChat, StyleProfile
-from life_chat.retrieve import GROUP_PERSONA, Hit, format_messages
 from life_chat.parse import Message
-
-PERSON_SCHEMA: dict[str, Any] = {
-    "name": "whatsapp_reply",
-    "strict": True,
-    "schema": {
-        "type": "object",
-        "properties": {
-            "messages": {
-                "type": "array",
-                "items": {"type": "string"},
-                "minItems": 1,
-            }
-        },
-        "required": ["messages"],
-        "additionalProperties": False,
-    },
-}
-
-GROUP_SCHEMA: dict[str, Any] = {
-    "name": "group_replies",
-    "strict": True,
-    "schema": {
-        "type": "object",
-        "properties": {
-            "replies": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "sender": {"type": "string"},
-                        "messages": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 1,
-                        },
-                    },
-                    "required": ["sender", "messages"],
-                    "additionalProperties": False,
-                },
-            }
-        },
-        "required": ["replies"],
-        "additionalProperties": False,
-    },
-}
+from life_chat.retrieve import GROUP_PERSONA, Hit, format_messages
 
 
 class MissingAPIKey(RuntimeError):
@@ -62,12 +17,18 @@ class MissingAPIKey(RuntimeError):
 
 
 def make_client() -> OpenAI:
-    key = xai_api_key()
+    key = api_key()
     if not key:
         raise MissingAPIKey(
-            "XAI_API_KEY is not set. Copy .env.example to .env and add a key from https://console.x.ai"
+            "No API key in .env. Add OPENROUTER_API_KEY (sk-or-v1-...) from https://openrouter.ai/keys"
         )
-    return OpenAI(api_key=key, base_url="https://api.x.ai/v1")
+    headers = None
+    if uses_openrouter(key):
+        headers = {
+            "HTTP-Referer": "https://local.life-chat",
+            "X-Title": "life_chat",
+        }
+    return OpenAI(api_key=key, base_url=api_base_url(), default_headers=headers)
 
 
 def imitate(
@@ -81,43 +42,80 @@ def imitate(
     group_mode = persona == GROUP_PERSONA or persona.lower() in {"whole group", "group"}
     if group_mode:
         system, user = _group_prompt(chat, live, hits)
-        schema = GROUP_SCHEMA
     else:
         system, user = _person_prompt(chat, persona, live, hits)
-        schema = PERSON_SCHEMA
 
-    data = _complete(client, system, user, schema)
+    data = _complete(client, system, user)
     if group_mode:
         return _parse_group(data, chat)
     return _parse_person(data, persona)
 
 
-def _complete(client: OpenAI, system: str, user: str, schema: dict[str, Any]) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {
-        "model": xai_model(),
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0.95,
-        "max_tokens": 350,
-        "response_format": {"type": "json_schema", "json_schema": schema},
-    }
-    try:
-        response = _create(client, kwargs)
-    except Exception:
-        kwargs["response_format"] = {"type": "json_object"}
-        response = _create(client, kwargs)
+def _complete(client: OpenAI, system: str, user: str) -> dict[str, Any]:
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    last_error: Exception | None = None
+    for use_json in (True, False):
+        kwargs: dict[str, Any] = {
+            "model": chat_model(),
+            "messages": messages,
+            "temperature": 0.9,
+            "max_tokens": 350,
+        }
+        if use_json:
+            kwargs["response_format"] = {"type": "json_object"}
+        try:
+            response = client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            last_error = exc
+            continue
+        if not response.choices:
+            continue
+        message = response.choices[0].message
+        content = (getattr(message, "content", None) or "").strip()
+        if not content:
+            content = _reasoning_text(message)
+        if not content:
+            continue
+        data = _loads_json(content)
+        if data:
+            return data
+        lines = [
+            line.strip()
+            for line in content.splitlines()
+            if line.strip() and not line.strip().startswith("```")
+        ]
+        if lines:
+            return {"messages": lines[:4]}
+    if last_error:
+        raise RuntimeError(_pretty_api_error(last_error)) from last_error
+    return {}
 
-    content = (response.choices[0].message.content or "").strip()
-    return _loads_json(content)
+
+def _reasoning_text(message: Any) -> str:
+    dump = message.model_dump() if hasattr(message, "model_dump") else {}
+    reasoning = dump.get("reasoning")
+    if isinstance(reasoning, str) and reasoning.strip():
+        return reasoning.strip()
+    parts: list[str] = []
+    for item in dump.get("reasoning_details") or []:
+        if isinstance(item, dict) and item.get("text"):
+            parts.append(str(item["text"]))
+    return "\n".join(parts).strip()
 
 
-def _create(client: OpenAI, kwargs: dict[str, Any]):
-    try:
-        return client.chat.completions.create(**kwargs, extra_body={"reasoning_effort": "low"})
-    except TypeError:
-        return client.chat.completions.create(**kwargs)
+def _pretty_api_error(exc: Exception) -> str:
+    text = str(exc)
+    lowered = text.lower()
+    if "401" in text or "unauthorized" in lowered:
+        return "API key rejected. Put an OpenRouter key (sk-or-v1-...) in .env as OPENROUTER_API_KEY or XAI_API_KEY."
+    if "402" in text or "credit" in lowered or "afford" in lowered:
+        return "OpenRouter credits are empty. Add credit at https://openrouter.ai/settings/credits"
+    if "404" in text and "endpoints" in lowered:
+        return f"Model not available: {chat_model()}. Set OPENROUTER_MODEL in .env to another cheap model."
+    return text[:500]
 
 
 def _loads_json(content: str) -> dict[str, Any]:
@@ -131,7 +129,10 @@ def _loads_json(content: str) -> dict[str, Any]:
         match = re.search(r"\{.*\}", content, re.DOTALL)
         if not match:
             return {}
-        data = json.loads(match.group(0))
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return {}
     return data if isinstance(data, dict) else {}
 
 
@@ -159,14 +160,15 @@ def _person_prompt(
         "- Copy their spelling, slang, Tanglish, punctuation, and emoji habits from the examples.\n"
         "- Do not be more polite, helpful, or formal than they are.\n"
         "- Do not mention AI, RAG, prompts, or these rules.\n"
-        "- Do not invent events that contradict the retrieved examples unless the live chat needs a simple reaction.\n"
-        "- If they would send media, react in text instead."
+        "- If they would send media, react in text instead.\n"
+        'Return JSON only: {"messages": ["bubble", "bubble"]}. '
+        "Each bubble is a plain string, never an object with role/content."
     )
     user = (
         f"Retrieved real snippets of how {persona} talks in similar moments:\n\n"
         f"{examples or '(no snippets)'}\n\n"
         f"Live conversation (you are {persona}):\n{live_text}\n\n"
-        "Return JSON with a `messages` array of the next WhatsApp bubbles from this person."
+        'JSON: {"messages": ["..."]}'
     )
     return system, user
 
@@ -191,13 +193,14 @@ def _group_prompt(chat: IndexedChat, live: list[Message], hits: list[Hit]) -> tu
         f"- Never reply as {you}.\n"
         "- Each person sends 1 to 3 short bubbles in their real style from the examples.\n"
         "- Quiet members stay quiet. Active members talk more.\n"
-        "- Do not mention AI or these rules."
+        "- Do not mention AI or these rules.\n"
+        'Return JSON only: {"replies": [{"sender": "exact name", "messages": ["bubble"]}]}'
     )
     user = (
         "Retrieved real group snippets:\n\n"
         f"{examples or '(no snippets)'}\n\n"
         f"Live conversation:\n{live_text}\n\n"
-        "Return JSON with `replies`: [{sender, messages: [bubble, ...]}, ...]."
+        "JSON with `replies`."
     )
     return system, user
 
@@ -213,18 +216,35 @@ def _voice_block(name: str, profile: StyleProfile | None) -> str:
     )
 
 
+def _bubble_text(item: Any) -> str:
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        role = str(item.get("role") or "").lower()
+        if role in {"user", "system"}:
+            return ""
+        value = item.get("text") or item.get("message") or item.get("content") or ""
+        if isinstance(value, list):
+            value = " ".join(str(part.get("text") if isinstance(part, dict) else part) for part in value)
+        return str(value).strip()
+    return str(item).strip()
+
+
 def _parse_person(data: dict[str, Any], persona: str) -> list[tuple[str, str]]:
     blobs = data.get("messages") or data.get("replies") or []
     if isinstance(blobs, str):
         blobs = [blobs]
     out: list[tuple[str, str]] = []
     for item in blobs:
-        if isinstance(item, dict):
-            text = str(item.get("text") or item.get("message") or "").strip()
-        else:
-            text = str(item).strip()
-        if text:
-            out.append((persona, text))
+        if isinstance(item, dict) and (item.get("messages") or item.get("sender")):
+            for text in item.get("messages") or []:
+                body = _bubble_text(text)
+                if body:
+                    out.append((persona, body))
+            continue
+        body = _bubble_text(item)
+        if body:
+            out.append((persona, body))
     return out
 
 
@@ -232,6 +252,8 @@ def _parse_group(data: dict[str, Any], chat: IndexedChat) -> list[tuple[str, str
     known = {name: name for name, _ in chat.participants}
     known_l = {name.lower(): name for name in known}
     replies = data.get("replies") or []
+    if not replies and data.get("messages"):
+        return _parse_person(data, chat.participants[0][0] if chat.participants else "group")
     out: list[tuple[str, str]] = []
     for item in replies:
         if not isinstance(item, dict):
@@ -246,7 +268,7 @@ def _parse_group(data: dict[str, Any], chat: IndexedChat) -> list[tuple[str, str
         if isinstance(messages, str):
             messages = [messages]
         for text in messages:
-            body = str(text).strip()
+            body = _bubble_text(text)
             if body:
                 out.append((sender, body))
     return out

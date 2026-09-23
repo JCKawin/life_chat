@@ -1,3 +1,4 @@
+from life_chat.config import uses_openrouter
 from life_chat.generate import _loads_json, _parse_group, _parse_person
 from life_chat.ingest import IndexedChat
 
@@ -24,3 +25,12 @@ def test_parse_person_and_group():
         chat,
     )
     assert out == [("Carolin", "come da")]
+    assert _parse_person(
+        {"messages": [{"role": "assistant", "content": "Hmm"}]},
+        "Aslin",
+    ) == [("Aslin", "Hmm")]
+
+
+def test_openrouter_key_is_detected():
+    assert uses_openrouter("sk-or-v1-abc")
+    assert not uses_openrouter("xai-abc")
