@@ -6,7 +6,17 @@ from typing import Any
 
 from openai import OpenAI
 
-from life_chat.config import api_base_url, api_key, chat_model, uses_openrouter
+from life_chat.config import (
+    GEN_FREQUENCY_PENALTY,
+    GEN_MAX_TOKENS,
+    GEN_PRESENCE_PENALTY,
+    GEN_TEMPERATURE,
+    GEN_TOP_P,
+    api_base_url,
+    api_key,
+    chat_model,
+    uses_openrouter,
+)
 from life_chat.ingest import IndexedChat, StyleProfile
 from life_chat.parse import Message
 from life_chat.retrieve import GROUP_PERSONA, Hit, format_messages
@@ -57,13 +67,17 @@ def _complete(client: OpenAI, system: str, user: str) -> dict[str, Any]:
         {"role": "user", "content": user},
     ]
     last_error: Exception | None = None
-    for use_json in (True, False):
+    for use_json, penalize in ((True, True), (False, True), (True, False), (False, False)):
         kwargs: dict[str, Any] = {
             "model": chat_model(),
             "messages": messages,
-            "temperature": 0.9,
-            "max_tokens": 350,
+            "temperature": GEN_TEMPERATURE,
+            "top_p": GEN_TOP_P,
+            "max_tokens": GEN_MAX_TOKENS,
         }
+        if penalize:
+            kwargs["frequency_penalty"] = GEN_FREQUENCY_PENALTY
+            kwargs["presence_penalty"] = GEN_PRESENCE_PENALTY
         if use_json:
             kwargs["response_format"] = {"type": "json_object"}
         try:
@@ -158,6 +172,10 @@ def _person_prompt(
         f"- Reply only as {persona}.\n"
         f"- Send 1 to {burst_cap} short WhatsApp bubbles.\n"
         "- Copy their spelling, slang, Tanglish, punctuation, and emoji habits from the examples.\n"
+        "- Answer the latest message directly. Do not ignore a question.\n"
+        "- Do not reply with only filler such as \"Hmm\", \"Ooo\", \"Ok\", \"Ok pa\", or \"Good night\" "
+        "when the latest message is a question or keeps the conversation going.\n"
+        "- Do not repeat a phrase you already used in the last 3 turns.\n"
         "- Do not be more polite, helpful, or formal than they are.\n"
         "- Do not mention AI, RAG, prompts, or these rules.\n"
         "- If they would send media, react in text instead.\n"
@@ -192,6 +210,10 @@ def _group_prompt(chat: IndexedChat, live: list[Message], hits: list[Hit]) -> tu
         "- Pick 0 to 3 people who would actually reply to the latest message.\n"
         f"- Never reply as {you}.\n"
         "- Each person sends 1 to 3 short bubbles in their real style from the examples.\n"
+        "- Answer the latest message directly. Do not ignore a question.\n"
+        "- Do not reply with only filler such as \"Hmm\", \"Ooo\", \"Ok\", \"Ok pa\", or \"Good night\" "
+        "when the latest message is a question or keeps the conversation going.\n"
+        "- Do not repeat a phrase already used in the last 3 turns.\n"
         "- Quiet members stay quiet. Active members talk more.\n"
         "- Do not mention AI or these rules.\n"
         'Return JSON only: {"replies": [{"sender": "exact name", "messages": ["bubble"]}]}'

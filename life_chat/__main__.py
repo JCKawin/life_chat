@@ -59,7 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "ingest":
         engine = load_engine(progress=_print, force=args.force)
         for item in engine.chats:
-            _print(f"  {item.chat_id:20}  {item.kind:7}  {len(item.messages):6} msgs  you={item.you}")
+            bounds = item.split_boundaries
+            _print(
+                f"  {item.chat_id:20}  {item.kind:7}  {len(item.messages):6} msgs  "
+                f"you={item.you}  sessions={bounds.get('n_sessions', 0)}  "
+                f"train/val/test={bounds.get('n_train', 0)}/"
+                f"{bounds.get('n_val', 0)}/{bounds.get('n_test', 0)}"
+            )
         return 0
 
     engine = load_engine(progress=_print)

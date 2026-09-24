@@ -9,26 +9,26 @@ def test_loads_json_fenced():
 
 
 def test_parse_person_and_group():
-    assert _parse_person({"messages": ["Ok", "Bye"]}, "Aslin") == [("Aslin", "Ok"), ("Aslin", "Bye")]
+    assert _parse_person({"messages": ["Ok", "Bye"]}, "Mina") == [("Mina", "Ok"), ("Mina", "Bye")]
     chat = IndexedChat(
-        chat_id="yappp",
-        title="yappp",
+        chat_id="room",
+        title="room",
         source="x.txt",
         kind="group",
-        you="jckawin",
-        participants=[("Carolin", 10), ("jckawin", 2)],
+        you="Sam",
+        participants=[("Nia", 10), ("Sam", 2)],
         messages=[],
         profiles={},
     )
     out = _parse_group(
-        {"replies": [{"sender": "carolin", "messages": ["come da"]}, {"sender": "jckawin", "messages": ["no"]}]},
+        {"replies": [{"sender": "nia", "messages": ["come da"]}, {"sender": "Sam", "messages": ["no"]}]},
         chat,
     )
-    assert out == [("Carolin", "come da")]
+    assert out == [("Nia", "come da")]
     assert _parse_person(
         {"messages": [{"role": "assistant", "content": "Hmm"}]},
-        "Aslin",
-    ) == [("Aslin", "Hmm")]
+        "Mina",
+    ) == [("Mina", "Hmm")]
 
 
 def test_openrouter_key_is_detected():

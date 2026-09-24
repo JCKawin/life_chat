@@ -12,7 +12,8 @@ INDEX_DIR = DATA_DIR / "index"
 
 load_dotenv(ROOT / ".env", override=True)
 
-INDEX_VERSION = 4
+INDEX_VERSION = 6
+SESSION_GAP_HOURS = 4
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 XAI_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash-lite"
@@ -23,7 +24,17 @@ WINDOW_SIZE = 12
 WINDOW_STRIDE = 6
 CONTEXT_SIZE = 8
 RETRIEVE_K = 6
-LIVE_HISTORY = 24
+# Last messages sent to the model. A longer window feeds "Hmm"/"Ok" loops back in.
+LIVE_HISTORY = 6
+# Same sender within this gap is one reply block, so short lines can join a real sentence.
+BURST_GAP_SECONDS = 180
+# Reply blocks shorter than this, or made only of filler, are not retrieved.
+MIN_CHUNK_CHARS = 15
+GEN_TEMPERATURE = 0.7
+GEN_TOP_P = 0.9
+GEN_FREQUENCY_PENALTY = 0.7
+GEN_PRESENCE_PENALTY = 0.5
+GEN_MAX_TOKENS = 150
 
 
 def api_key() -> str:

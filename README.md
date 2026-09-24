@@ -23,17 +23,12 @@ Put an OpenRouter key in `.env`:
 ```
 OPENROUTER_API_KEY=sk-or-v1-...
 OPENROUTER_MODEL=google/gemini-2.5-flash-lite
-LIFE_CHAT_YOU=jckawin
+LIFE_CHAT_YOU=Sam
 ```
 
 Get a key at https://openrouter.ai/keys. The default model is Gemini 2.5 Flash Lite (cheap). Other cheap options: `openai/gpt-4.1-nano`, `google/gemini-3.1-flash-lite`.
 
-Exports already in `chats/`:
-
-- personal chat with Aslin
-- group chat `yappp`
-
-To add more, in WhatsApp: chat → ⋮ → More → Export chat. Without media is enough. Put the zip (or the `.txt`) in `chats/`.
+Put exports in `chats/`. In WhatsApp: chat → ⋮ → More → Export chat. Without media is enough. A `.zip` or the `.txt` is fine.
 
 ## Run
 
@@ -49,8 +44,8 @@ CLI:
 
 ```bash
 uv run python -m life_chat ingest
-uv run python -m life_chat search "good night" --chat aslin --persona Aslin
-uv run python -m life_chat chat --chat aslin --persona Aslin
+uv run python -m life_chat search "good night" --chat mina --persona Mina
+uv run python -m life_chat chat --chat mina --persona Mina
 ```
 
 ## How the RAG works

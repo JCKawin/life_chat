@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 ANDROID_LINE = re.compile(
     r"^(?P<date>\d{1,2}/\d{1,2}/\d{2,4}),\s+"
-    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[\u202f\u00a0\s]?[APap][Mm])?)\s+-\s+"
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[\u202f\u00a0\s]?[APap]\.?[Mm]\.?)?)\s+-\s+"
     r"(?P<body>.*)$"
 )
 IOS_LINE = re.compile(
     r"^\[(?P<date>\d{1,2}/\d{1,2}/\d{2,4}),\s+"
-    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[\u202f\u00a0\s]?[APap][Mm])?)\]\s+"
+    r"(?P<time>\d{1,2}:\d{2}(?::\d{2})?(?:[\u202f\u00a0\s]?[APap]\.?[Mm]\.?)?)\]\s+"
     r"(?P<body>.*)$"
 )
 
@@ -33,6 +34,39 @@ MEDIA_OMITTED = re.compile(
     re.IGNORECASE,
 )
 FILE_ATTACHED = re.compile(r"^(?P<name>.+?) \((?:file attached)\)$", re.IGNORECASE)
+EDITED_MARK = re.compile(r"<This message was edited>", re.IGNORECASE)
+LOCATION_BODY = re.compile(
+    r"^(?:<attached:\s*location>|location omitted|live location shared\b.*|location:\s*https?://\S+)$",
+    re.IGNORECASE,
+)
+CONTACT_OMITTED = re.compile(r"^contact card omitted$", re.IGNORECASE)
+_BIDI_MARKS = ("\u200e", "\u200f")
+_AMPM_RE = re.compile(r"(?<=\d)\s*([ap])\.?\s*m\.?", re.IGNORECASE)
+
+_DMY_FORMATS = (
+    "%d/%m/%y %I:%M %p",
+    "%d/%m/%Y %I:%M %p",
+    "%d/%m/%y %I:%M:%S %p",
+    "%d/%m/%Y %I:%M:%S %p",
+    "%d/%m/%y %H:%M",
+    "%d/%m/%Y %H:%M",
+    "%d/%m/%y %H:%M:%S",
+    "%d/%m/%Y %H:%M:%S",
+)
+_MDY_FORMATS = (
+    "%m/%d/%y %I:%M %p",
+    "%m/%d/%Y %I:%M %p",
+    "%m/%d/%y %I:%M:%S %p",
+    "%m/%d/%Y %I:%M:%S %p",
+    "%m/%d/%y %H:%M",
+    "%m/%d/%Y %H:%M",
+    "%m/%d/%y %H:%M:%S",
+    "%m/%d/%Y %H:%M:%S",
+)
+
+
+class AmbiguousDateOrder(UserWarning):
+    """Both date fields are <= 12, so the export is read as DD/MM/YYYY."""
 
 
 @dataclass(slots=True)
@@ -41,6 +75,7 @@ class Message:
     sender: str
     text: str
     kind: str  # text | media | deleted | system
+    session_id: int = -1
 
 
 def title_from_source(source_name: str) -> str:
@@ -60,19 +95,27 @@ def parse_whatsapp(text: str) -> list[Message]:
     messages: list[Message] = []
     current: Message | None = None
 
+    ambiguous = False
     for raw in text.splitlines():
-        line = raw.rstrip("\r")
+        line = _strip_bidi(raw.rstrip("\r"))
         parsed = _match_header(line)
         if parsed is None:
             if current is not None and current.kind == "text":
                 current.text = f"{current.text}\n{line}" if current.text else line
             continue
         if current is not None:
-            messages.append(current)
-        current = _message_from_header(*parsed)
+            messages.append(_finalize(current))
+        current, was_ambiguous = _message_from_header(*parsed)
+        ambiguous = ambiguous or was_ambiguous
 
     if current is not None:
-        messages.append(current)
+        messages.append(_finalize(current))
+    if ambiguous:
+        warnings.warn(
+            "Ambiguous numeric date treated as DD/MM/YYYY (both fields are <= 12).",
+            AmbiguousDateOrder,
+            stacklevel=2,
+        )
     return messages
 
 
@@ -84,15 +127,41 @@ def _match_header(line: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _message_from_header(date: str, time: str, body: str) -> Message:
-    ts = _parse_timestamp(date, time)
+def _message_from_header(date: str, time: str, body: str) -> tuple[Message, bool]:
+    ts, ambiguous = _parse_timestamp(date, time)
     if _is_system(body):
-        return Message(timestamp=ts, sender="", text=body, kind="system")
+        return Message(timestamp=ts, sender="", text=body, kind="system"), ambiguous
 
     sender, text = body.split(": ", 1)
     sender = sender.strip()
     kind, text = _classify_body(text)
-    return Message(timestamp=ts, sender=sender, text=text, kind=kind)
+    return Message(timestamp=ts, sender=sender, text=text, kind=kind), ambiguous
+
+
+def _strip_bidi(line: str) -> str:
+    for mark in _BIDI_MARKS:
+        if mark in line:
+            line = line.replace(mark, "")
+    return line
+
+
+def _finalize(message: Message) -> Message:
+    if message.kind == "text" and EDITED_MARK.search(message.text):
+        message.text = _strip_edited(message.text)
+    return message
+
+
+def _strip_edited(text: str) -> str:
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if not EDITED_MARK.search(line):
+            lines.append(line)
+            continue
+        cleaned = EDITED_MARK.sub(" ", line)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
 
 
 def _is_system(body: str) -> bool:
@@ -111,6 +180,10 @@ def _classify_body(text: str) -> tuple[str, str]:
         return "media", _media_label(attached.group("name"))
     if MEDIA_OMITTED.search(stripped):
         return "media", "[sent media]"
+    if LOCATION_BODY.match(stripped):
+        return "media", "[sent a location]"
+    if CONTACT_OMITTED.match(stripped):
+        return "media", "[sent a contact]"
     omitted = stripped.lower()
     if omitted in {"image omitted", "video omitted", "audio omitted", "sticker omitted", "gif omitted"}:
         return "media", _media_label(omitted)
@@ -134,27 +207,30 @@ def _media_label(name: str) -> str:
     return "[sent media]"
 
 
-def _parse_timestamp(date: str, time: str) -> str:
+def _parse_timestamp(date: str, time: str) -> tuple[str, bool]:
     normalized = (
         time.replace("\u202f", " ")
         .replace("\xa0", " ")
-        .replace(".", "")
         .strip()
     )
-    normalized = re.sub(r"\s+", " ", normalized)
+    normalized = _AMPM_RE.sub(lambda m: f" {m.group(1).upper()}M", normalized)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    order, ambiguous = _date_order(date)
     combined = f"{date} {normalized}"
-    for fmt in (
-        "%d/%m/%y %I:%M %p",
-        "%d/%m/%Y %I:%M %p",
-        "%d/%m/%y %I:%M:%S %p",
-        "%d/%m/%Y %I:%M:%S %p",
-        "%d/%m/%y %H:%M",
-        "%d/%m/%Y %H:%M",
-        "%d/%m/%y %H:%M:%S",
-        "%d/%m/%Y %H:%M:%S",
-    ):
+    formats = _MDY_FORMATS if order == "mdy" else _DMY_FORMATS
+    for fmt in formats:
         try:
-            return datetime.strptime(combined, fmt).isoformat(timespec="minutes")
+            return datetime.strptime(combined, fmt).isoformat(timespec="minutes"), ambiguous
         except ValueError:
             continue
-    return combined
+    return combined, ambiguous
+
+
+def _date_order(date: str) -> tuple[str, bool]:
+    first_s, second_s, _year = date.split("/")
+    first, second = int(first_s), int(second_s)
+    if first > 12:
+        return "dmy", False
+    if second > 12:
+        return "mdy", False
+    return "dmy", True
